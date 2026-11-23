@@ -85,7 +85,7 @@ Only the latest pending explicit request leaves a session-scoped marker in `~/.c
 
 A rejection is yours to resolve. Read the findings (`view vk-d123 --json` and its report), fix them in your change, commit, and prove the work again: the passing checks or proof take it back to review. Don't ask the operator to approve, answer or supersede a review, and don't hand them a rejection to judge. If the same findings keep coming back, report a measured blocker rather than an approval request.
 
-A review waits on the operator only when `brief` lists it under "waiting on the operator" (reviews no reviewer agent may answer under the policy, or whose reviewer failed). `view` of an open review says what it waits on: the reviewer agent, or the operator and why. Its `responsible` field names the operator for every review, so it doesn't tell you. Tell the operator about the reviews waiting on them, and only those; otherwise wait for the reviewer's verdict.
+A review waits on the operator only when `brief` lists it under "waiting on the operator" (reviews the policy keeps from the reviewer agent; a reviewer that fails or can't assess the work is reported to you separately, as no verdict coming). `view` of an open review says what it waits on: the reviewer agent, or the operator and why. Its `responsible` field names the operator for every review, so it doesn't tell you. Tell the operator about the reviews waiting on them, and only those; otherwise wait for the reviewer's verdict.
 
 ## Operator boundaries
 
