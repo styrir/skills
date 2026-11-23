@@ -32,7 +32,7 @@ Use the wrapper with these Verk arguments; replace example IDs with IDs returned
 - Start before editing: `start vk-123 --json`. Resume the existing contract when it matches. For new authorized work, `add "Concrete outcome" --kind code --accept "Observable acceptance" --start --json`. Keep a stable `--idempotency-key` for a retried write; after an uncertain result, inspect state before retrying.
 - Keep scope current: `set vk-123 --accept "Updated acceptance" --if-version N`; `need vk-123 vk-122` for a prerequisite. `drop` withdraws work only when the user or current scope authorizes that withdrawal.
 - When pausing or handing off: `checkpoint --next "Exact next step" --open "Unresolved question" --decided "Decision and basis" --json`. This releases the lease; `--keep` retains it. Omitted open/decided lists carry forward; use `--open=` or `--decided=` to clear them. An ordinary conversational reply is not necessarily yielding work.
-- Ask a judgment question with `ask "Question" --clears-when "Condition" --blocks vk-123 --json`, or `--about vk-123` when work can continue.
+- Ask the operator only about a decision they alone can make (product, legal, money, credentials, or something that can't be undone): `ask "Question" --clears-when "Condition" --blocks vk-123 --json`, or `--about vk-123` when work can continue. Ask once, with the options and your recommendation. Decide anything else yourself from the evidence.
 - Attach document evidence with checkpoint `--proof repo-relative-path-or-url`. File proof must be inside the actual repository, committed at HEAD and unchanged. Uncommitted or external reports belong in the checkpoint text as pending evidence, not in --proof. Proof does not manufacture a receipt or replace a required check.
 - Code checks: inspect the contract's approved policy, then use wrapper `check test --id vk-123` (the `check` wrapper route calls `verk-check`). Required check names come from `view`, never a guessed command. Evidence requires a committed, clean worktree. Preserve unrelated changes; if a clean tree or commit is unavailable, run appropriate raw tests, report their result separately and checkpoint the proof gap. Do not label the contract satisfied without a Verk receipt.
 
@@ -80,6 +80,12 @@ Read the structured outcome. `receipt` names a receipt covering current HEAD. `r
 
 The declaration and committed proof paths are recorded in Verk before checks or review.
 Only the latest pending explicit request leaves a session-scoped marker in `~/.cache/verk-closeout/`. A newer pending closeout supersedes the previous hook request; Verk retains both tasks. The plugin Stop hook consumes it once, refuses changed/dirty work and reports the current result. It never runs tests at Stop, changes policy or starts a permanent service. Codex alone may complete an explicitly delegated, independently approved goal through its adapter; the other harness routes do not inherit this behavior. Ordinary turns with no request do nothing. Hook trust is the operator's action; if the host has not loaded/trusted the hook, use the foreground helper and report that qualification limit. The marker/result files are disposable requests and observations; Verk remains the authority.
+
+## Reviews and rejections
+
+A rejection is yours to resolve. Read the findings (`view vk-d123 --json` and its report), fix them in your change, commit, and prove the work again: the passing checks or proof take it back to review. Don't ask the operator to approve, answer or supersede a review, and don't hand them a rejection to judge. If the same findings keep coming back, report a measured blocker rather than an approval request.
+
+A review waits on the operator only when `brief` lists it under "waiting on the operator" (reviews no reviewer agent may answer under the policy, or whose reviewer failed). `view` of an open review says what it waits on: the reviewer agent, or the operator and why. Its `responsible` field names the operator for every review, so it doesn't tell you. Tell the operator about the reviews waiting on them, and only those; otherwise wait for the reviewer's verdict.
 
 ## Operator boundaries
 
