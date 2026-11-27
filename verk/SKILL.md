@@ -84,6 +84,8 @@ Only the latest pending explicit request leaves a session-scoped marker in `~/.c
 
 A rejection is yours to resolve. Read the findings (`view vk-d123 --json` and its report), fix them in your change, commit, and prove the work again: the passing checks or proof take it back to review. Don't ask the operator to approve, answer or supersede a review, and don't hand them a rejection to judge. If the same findings keep coming back, report a measured blocker rather than an approval request.
 
+A conflict with the integration ref is also yours. When `view` or `reconcile` reports an author-owned conflict, or a PR head behind its base, don't retry delivery or ask the operator. Release any lease you hold, then run `start vk-123 --attempt <attempt>` from the work branch to withdraw the landing. Merge the named integration ref into the branch, resolve and commit, and update a bound PR without force-pushing. Then run the approved checks (or attach committed path proof when none applies) for fresh review.
+
 A review waits on the operator only when `brief` lists it under "waiting on the operator" (reviews the policy keeps from the reviewer agent; a reviewer that fails or can't assess the work is reported to you separately, as no verdict coming). `view` of an open review says what it waits on: the reviewer agent, or the operator and why. Its `responsible` field names the operator for every review, so it doesn't tell you. Tell the operator about the reviews waiting on them, and only those; otherwise wait for the reviewer's verdict.
 
 ## Operator boundaries
