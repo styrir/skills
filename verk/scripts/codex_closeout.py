@@ -173,13 +173,16 @@ def exception_message(entry):
 
 
 def exception_notice(repo, scoped, path):
-    """An author-scoped read of the brief's exceptions, no more: never a reconcile or closeout. Says each decision or landing and state once.
+    """An author-scoped read of operator exceptions, no more: never a reconcile or closeout. Says each decision or landing and state once.
 
     A failed read says nothing and records nothing, so the next Stop tries again.
     """
     try:
         listed = shared.call(repo, scoped, "brief", "--json", timeout=5).get("exceptions") or []
-        entries = [e for e in listed if isinstance(e, dict) and (e.get("decision") or e.get("landing"))]
+        # JSON also includes not_assessed reviews; Verk's operator waiting list does not.
+        entries = [e for e in listed if isinstance(e, dict) and (
+            (e.get("kind") == "review" and e.get("decision") and e.get("state") in ("pending", "proposed"))
+            or (e.get("kind") == "delivery" and e.get("landing")))]
     except (ValueError, KeyError, OSError, AttributeError, TypeError, subprocess.SubprocessError):
         return None
     seen_path = path.with_suffix(".exceptions.json")

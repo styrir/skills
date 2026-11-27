@@ -12,8 +12,7 @@ Use the normal closeout command with committed qualification or source-only
 scope. Codex retains an explicitly pending request until a receipt. Its native
 Stop response is `decision: "block"` with `reason` asking the model to continue
 review/repair. It does not merely warn and then discard the reminder. Repeated
-continued Stop events retain the request; a receipt removes it. No request means
-no Verk call. Stale/dirty work is not submitted: the continuation asks the agent
+continued Stop events retain the request; a receipt removes it. Without a pending request, Codex Stop can still read the author's brief to relay operator exceptions. It does not relay answer actions for `not_assessed` reviews. Stale/dirty work is not submitted: the continuation asks the agent
 to re-qualify at current HEAD, unless Verk's current receipt already covers the
 recorded revision, which clears the request. No tests run at Stop and no new
 daemon is created.

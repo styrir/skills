@@ -405,9 +405,26 @@ with patch.object(closeout,'call',side_effect=lambda *a,**k:os._exit(17)):
                 self.assertIn("Verk's brief", first["systemMessage"])  # no action yet: names it and points to Verk
                 self.assertEqual(again, {})
                 self.assertEqual(verbs, [("brief", "closeout-test")] * 2)  # author-scoped, read only
-        # A new state of the same decision is said again.
-        with self.exceptions_brief([dict(review, state="not_assessed")]):
-            self.assertIn("not_assessed", codex_closeout.hook(payload, self.env)["systemMessage"])
+        # A new operator-waiting state of the same decision is said again.
+        with self.exceptions_brief([review]):
+            self.assertIn("proposed", codex_closeout.hook(payload, self.env)["systemMessage"])
+        with self.exceptions_brief([dict(review, state="pending")]):
+            self.assertIn("pending", codex_closeout.hook(payload, self.env)["systemMessage"])
+
+    def test_not_assessed_reviews_never_relay_the_json_answer_action(self):
+        payload = {"hook_event_name": "Stop", "session_id": "closeout-test", "cwd": str(self.repo)}
+        review = {"kind": "review", "decision": "vk-d1", "contract": "vk-1", "state": "not_assessed",
+                  "action": 'vk answer vk-d1 "<resolution>"'}
+        held = dict(review, decision="vk-d2", state="pending", action=None)
+        for why in ("reviewer unavailable", "nothing at a revision to review (a URL or a goal)"):
+            with self.subTest(why=why):
+                with self.exceptions_brief([dict(review, why=why)]):
+                    self.assertEqual(codex_closeout.hook(payload, self.env), {})
+                with self.exceptions_brief([dict(review, why=why), held]):
+                    message = codex_closeout.hook(payload, self.env)["systemMessage"]
+                    self.assertIn("vk-d2", message)
+                    self.assertNotIn("vk-d1", message)
+                    self.assertNotIn("vk answer", message)
 
     def test_stop_relays_the_action_verbatim(self):
         payload = {"hook_event_name": "Stop", "session_id": "closeout-test", "cwd": str(self.repo)}
