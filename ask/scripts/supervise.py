@@ -55,7 +55,9 @@ def drain(proc):
     return group_members(proc.pid)
 
 
-def main():
+def main(*, clock=time.monotonic):
+    # The run clock is injectable for offline fixtures; the CLI uses monotonic time.
+    # Process cleanup and child waits retain their real clocks.
     p = argparse.ArgumentParser()
     p.add_argument('--outdir', required=True)
     p.add_argument('--adapter', required=True)
@@ -81,7 +83,7 @@ def main():
         return 2
     run_id = str(uuid.uuid4())
     parent = os.getppid()
-    started = time.monotonic()
+    started = clock()
     seq = 0
     provider = adapter = None
     status = 'failed'
@@ -129,7 +131,7 @@ def main():
         selector.register(provider.stderr, selectors.EVENT_READ, 'stderr')
         beat = started
         while selector.get_map():
-            now = time.monotonic()
+            now = clock()
             if cancelled or os.getppid() != parent:
                 status, reason = 'cancelled', 'signal' if cancelled else 'parent_lost'
                 break
@@ -228,7 +230,7 @@ def main():
                       skill_root=os.environ.get('ASK_CANONICAL_SKILL_ROOT',str(Path(__file__).resolve().parent.parent)),
                       provider_exit=provider.returncode if provider else None,
                       adapter_exit=adapter.returncode if adapter else None,
-                      stream=stream_result, elapsed_seconds=round(time.monotonic() - started, 2),
+                      stream=stream_result, elapsed_seconds=round(clock() - started, 2),
                       first_model_output_seconds=first, last_provider_event=last,
                       artifacts={name: str(out / name) for name in ['trace.jsonl', 'status.jsonl', 'stderr.log', 'artifact.md', 'summary.md']})
         tmp = out / 'result.json.tmp'

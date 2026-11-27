@@ -10,19 +10,51 @@ import tempfile
 import time
 import unittest
 
+from supervise import group_members
+
 ROOT = Path(__file__).resolve().parent
+
+# The fixture clock advances on watcher events, not on how soon OS processes
+# get scheduled. Replay fixtures keep time frozen; deadline fixtures tick only
+# after the event that establishes what the watcher should be waiting for.
+RUN_WITH_FIXTURE_CLOCK = '''
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv.pop(1))
+from supervise import main
+mode = sys.argv.pop(1)
+status = Path(sys.argv[sys.argv.index('--outdir') + 1]) / 'status.jsonl'
+now = 0
+
+def clock():
+    global now
+    if mode == 'stream' or not status.exists():
+        return 0
+    events = status.read_text()
+    if mode == 'first' and '"type": "available_commands"' in events:
+        now = 3 if now else 0.25  # one watcher tick for the heartbeat before expiry
+    if mode == 'wall' and '"event": "first_model_output"' in events:
+        now = 5
+    return now
+
+raise SystemExit(main(clock=clock))
+'''
 
 
 class SupervisionTests(unittest.TestCase):
-    def run_case(self, code, *, first=3, wall=5, adapter='grok-stream-surface.ts'):
+    def run_case(self, code, *, clock_mode='stream', adapter='grok-stream-surface.ts'):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = Path(tmp.name)
         (out / 'prompt.md').write_text('synthetic test')
-        command = [sys.executable, str(ROOT / 'supervise.py'), '--outdir', str(out), '--adapter', str(ROOT / adapter),
-                   '--transport', 'fixture', '--first-output-seconds', str(first), '--wall-seconds', str(wall),
+        command = [sys.executable, '-c', RUN_WITH_FIXTURE_CLOCK, str(ROOT), clock_mode,
+                   '--outdir', str(out), '--adapter', str(ROOT / adapter), '--transport', 'fixture',
+                   '--first-output-seconds', '3', '--wall-seconds', '5',
                    '--heartbeat-seconds', '0.1', '--', sys.executable, '-c', code]
-        result = subprocess.run(command, capture_output=True, timeout=15)
+        # The repository runner bounds the whole suite. Don't race each fixture's
+        # process startup and cleanup against a second wall-clock deadline.
+        result = subprocess.run(command, capture_output=True)
         self.assertTrue((out / 'result.json').exists(), (result.returncode, result.stderr.decode()))
         return result, json.loads((out / 'result.json').read_text()), out
 
@@ -49,20 +81,24 @@ class SupervisionTests(unittest.TestCase):
             self.assertEqual(result['status'], 'failed')
 
     def test_empty_and_malformed(self):
-        for prefix in ['', 'not json\n']:
-            proc, result, _ = self.run_case('print('+repr(prefix+'{"type":"end","stopReason":"EndTurn"}')+')')
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn(result['reason'], ['empty_answer', 'malformed_stream'])
+        for prefix, reason in [('', 'empty_answer'), ('not json\n', 'malformed_stream')]:
+            with self.subTest(reason=reason):
+                proc, result, _ = self.run_case('print('+repr(prefix+'{"type":"end","stopReason":"EndTurn"}')+')')
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(result['reason'], reason)
 
     def test_first_output_timeout_and_heartbeat(self):
-        proc, result, out = self.run_case('import time; print(\'{"type":"available_commands"}\',flush=True); time.sleep(10)', first=.5)
+        proc, result, out = self.run_case('import signal; print(\'{"type":"available_commands"}\',flush=True); signal.pause()', clock_mode='first')
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(result['reason'], 'first_model_output_budget')
-        self.assertIn('heartbeat', (out / 'status.jsonl').read_text())
+        self.assertIsNone(result['first_model_output_seconds'])
+        records = [json.loads(line) for line in (out / 'status.jsonl').read_text().splitlines()]
+        self.assertTrue(any(r['event'] == 'heartbeat' and r['state'] == 'waiting_for_model' for r in records))
 
     def test_wall_timeout_after_progress(self):
-        _, result, _ = self.run_case('import time; print(\'{"type":"text","data":"working"}\',flush=True); time.sleep(10)', wall=.5)
+        _, result, _ = self.run_case('import signal; print(\'{"type":"text","data":"working"}\',flush=True); signal.pause()', clock_mode='wall')
         self.assertEqual(result['reason'], 'total_wall_budget')
+        self.assertIsNotNone(result['first_model_output_seconds'])
 
     def test_split_chunks_and_redacted_stderr(self):
         _, result, out = self.run_case('import os,time; b=\'{"type":"text","data":"café"}\\n{"type":"end","stopReason":"EndTurn"}\\n\'.encode(); [os.write(1,bytes([x])) for x in b]; print("Bearer secretvalue api_key=sk-secretabcdefghi",file=__import__("sys").stderr)')
@@ -151,14 +187,20 @@ class SupervisionTests(unittest.TestCase):
     def test_watcher_loss_guard(self):
         with tempfile.TemporaryDirectory() as d:
             out=Path(d); (out/'prompt.md').write_text('test')
-            proc=subprocess.Popen([sys.executable,str(ROOT/'supervise.py'),'--outdir',d,'--adapter',str(ROOT/'grok-stream-surface.ts'),'--transport','fixture','--',sys.executable,'-c','import time; time.sleep(30)'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            code = 'import signal; print(\'{"type":"text","data":"running"}\', flush=True); signal.pause()'
+            proc=subprocess.Popen([sys.executable,str(ROOT/'supervise.py'),'--outdir',d,'--adapter',str(ROOT/'grok-stream-surface.ts'),'--transport','fixture','--',sys.executable,'-c',code],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             self.addCleanup(lambda: proc.poll() is None and proc.kill())
             deadline=time.monotonic()+4
-            while not (out/'status.jsonl').exists() or 'started' not in (out/'status.jsonl').read_text():
+            # The model output proves the guard launched its child; 'started' doesn't.
+            while not (out/'status.jsonl').exists() or '"event": "first_model_output"' not in (out/'status.jsonl').read_text():
                 self.assertLess(time.monotonic(),deadline); time.sleep(.02)
-            # Give the guard time to start its child before removing the watcher.
-            time.sleep(.2); proc.kill(); proc.wait(timeout=3)
-            while not (out/'watcher-loss.json').exists():
+            records = (json.loads(line) for line in (out/'status.jsonl').read_text().splitlines())
+            started = next(record for record in records if record['event'] == 'started')
+            proc.kill(); proc.wait(timeout=3)
+            # The guard writes its receipt before signalling the model. Wait for
+            # both groups to exit so the adapter can't write into the temp dir
+            # while its context manager is removing it.
+            while group_members(started['provider_pid']) or group_members(started['adapter_pid']):
                 self.assertLess(time.monotonic(),deadline); time.sleep(.02)
             self.assertEqual(json.loads((out/'watcher-loss.json').read_text())['reason'],'watcher_lost')
 
@@ -166,10 +208,12 @@ class SupervisionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); source=root/'source'; shutil.copytree(ROOT.parent,source)
             tools=root/'bin'; tools.mkdir(); stub=tools/'grok'
-            stub.write_text('#!/bin/bash\nif [ "$1" = models ]; then echo "You are logged in"; exit 0; fi\nprintf \'{"type":"text","data":"frozen"}\\n\'\nsleep 1\nprintf \'{"type":"end","stopReason":"EndTurn"}\\n\'\n')
+            release = root / 'release-provider'
+            stub.write_text('#!/bin/bash\nif [ "$1" = models ]; then echo "You are logged in"; exit 0; fi\nprintf \'{"type":"text","data":"frozen"}\\n\'\nwhile [ ! -f "$ASK_TEST_RELEASE" ]; do sleep .02; done\nprintf \'{"type":"end","stopReason":"EndTurn"}\\n\'\n')
             stub.chmod(0o755); config=root/'config.toml';config.write_text('')
             out=root/'output'
-            env=dict(os.environ,PATH=str(tools)+os.pathsep+os.environ['PATH'],ASK_GROK_CONFIG=str(config))
+            env=dict(os.environ,PATH=str(tools)+os.pathsep+os.environ['PATH'],ASK_GROK_CONFIG=str(config),
+                     ASK_TEST_RELEASE=str(release))
             proc=subprocess.Popen(['bash',str(source/'scripts/ask.sh'),'grok','-o',str(out),'synthetic'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             self.addCleanup(lambda: proc.poll() is None and proc.kill())
             deadline=time.monotonic()+6
@@ -177,6 +221,7 @@ class SupervisionTests(unittest.TestCase):
                 self.assertLess(time.monotonic(),deadline);time.sleep(.02)
             (source/'scripts/ask.sh').write_text('#!/bin/bash\nexit 99\n')
             (source/'scripts/grok-stream-surface.ts').write_text('throw new Error("changed source");')
+            release.touch()
             proc.wait(timeout=8)
             self.assertEqual(proc.returncode,0)
             self.assertEqual(json.loads((out/'result.json').read_text())['status'],'complete')
