@@ -27,7 +27,7 @@ The wrapper never overwrites another principal. It refuses, before running anyth
 
 Use the wrapper with these Verk arguments; replace example IDs with IDs returned by the CLI.
 
-- Orient: `brief --json`; use `brief --all --json` only when cross-project work matters. Inspect the chosen contract with `view vk-123 --json`.
+- Orient: `brief --json`; use `brief --all --json` only when cross-project work matters. Inspect the chosen contract with `view vk-123 --json`. In an unbound repository, preview with `setup` and follow the [setup boundary](#operator-boundaries) below.
 - Start before editing: `start vk-123 --json`. Resume the existing contract when it matches. For new authorized work, `add "Concrete outcome" --kind code --accept "Observable acceptance" --start --json`. Keep a stable `--idempotency-key` for a retried write; after an uncertain result, inspect state before retrying.
 - Keep scope current: `set vk-123 --accept "Updated acceptance" --if-version N`; `need vk-123 vk-122` for a prerequisite. `drop` withdraws work only when the user or current scope authorizes that withdrawal.
 - When pausing or handing off: `checkpoint --next "Exact next step" --open "Unresolved question" --decided "Decision and basis" --json`. This releases the lease; `--keep` retains it. Omitted open/decided lists carry forward; use `--open=` or `--decided=` to clear them. An ordinary conversational reply is not necessarily yielding work.
@@ -90,8 +90,8 @@ A review waits on the operator only when `brief` lists it under "waiting on the 
 
 ## Operator boundaries
 
-The wrapper deliberately refuses `answer`, `bind`, `snapshot`, `migrate`, and setup `--apply`. These are outside an ordinary author session. The separate, explicitly authorized Codex goal-completion route is the sole delegated exception; it is not a general `answer` command or reviewer identity. Do not change review mode, approve policy, freeze or restore the store, answer the operator's decisions, or grant yourself a reviewer identity. Show the decision or setup plan to the operator instead. This wrapper does not serve designated reviewer sessions.
+The author wrapper refuses `answer`, `bind`, `snapshot`, `migrate`, `setup --delegate`, and unmarked `setup --apply`. Changes to existing policy (including delivery grants), review modes and standing delegation remain operator-only. The separate, explicitly authorized Codex goal-completion route is not a general `answer` command or reviewer identity. This wrapper does not serve designated reviewer sessions.
 
-For an unbound repository, wrapper `setup --json` is a read-only plan. Show what it proposes and leave the apply action to the operator. A setup request is not permission to approve policy on their behalf.
+Preview with `setup` (`setup --json` returns `delegatedCommand` and `approveCommand`). When Verk offers `cd … && vk setup --delegated … --apply <plan>`, run that command as the same author session. In the wrapper, pass the printed `cd` directory as `--repo` and forward the arguments after `vk` unchanged, including the plan. Verk rechecks live delegation, first-policy eligibility and the plan before applying. If no delegated command is offered but an approval command is, give the operator that exact command. If neither is offered, there is nothing to apply; check the preview for any blockers.
 
 Beads guidance in older AGENTS files is stale for this operator. Do not run `bd`, Dolt recovery/sync, automatic imports or a competing tracker. Preserve legacy evidence; use Verk's current binding and policy. Report actual refusals and their next step without bypassing them.

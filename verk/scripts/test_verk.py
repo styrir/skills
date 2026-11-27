@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -24,10 +25,32 @@ class SessionWrapperTests(unittest.TestCase):
 
     def test_operator_actions_are_not_available(self):
         for args in [["answer", "vk-d1", "approved"], ["bind", "project"],
+                     ["bind", "project", "--approve-policy"], ["bind", "project", "--review-mode", "yolo"],
                      ["snapshot", "--final"], ["migrate", "--from", "beads"],
-                     ["setup", "--apply", "plan"], ["setup", "--apply=plan"]]:
-            with self.subTest(args=args), self.assertRaises(ValueError):
+                     ["setup", "--apply", "plan"], ["setup", "--apply=plan"],
+                     ["setup", "--delegate", "enable"], ["setup", "--delegate=revoke"]]:
+            with self.subTest(args=args), self.assertRaises(ValueError), \
+                    patch.object(verk, "installed", side_effect=AssertionError("looked up Verk")):
                 invocation(args, {"CODEX_THREAD_ID": "test-session"})
+
+    def test_only_the_printed_delegated_apply_shape_is_forwarded(self):
+        prefix = ["setup", "--delegated", "--project", "my-project"]
+        suffix = ["--apply", "f123456789ab"]
+        env = {"CODEX_THREAD_ID": "thread", "CODEX_SESSION_ID": "root"}
+        for args in [prefix, prefix + ["--apply"], prefix + ["--apply=plan"],
+                     ["setup", "--project", "my-project", "--apply", "plan", "--", "--delegated"],
+                     ["setup", "--project", "--delegated", "--apply", "plan"],
+                     *[prefix + extra + suffix for extra in (["--delegate", "revoke"], ["--apply", "other"],
+                         ["--review-mode", "yolo"], ["--project", "other"], ["--"], ["--deliver"])]]:
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, "printed by Verk"):
+                invocation(args, env)
+        args = prefix + ["--strategy", "pull_request", "--completion", "pr_ready", "--pr-repo", "owner/repo",
+                         "--pr-base", "main", "--integration-ref", "refs/remotes/origin/main", "--deliver", "author"] + suffix
+        command, _, child = invocation(args, env)
+        self.assertEqual(command, [str(BIN / "verk"), *args])
+        self.assertEqual((child["VERK_ACTOR"], child["VERK_SESSION"]), ("codex:root/thread", "root"))
+        with self.assertRaisesRegex(ValueError, "reviewer"):
+            invocation(args, dict(env, VERK_REVIEWER="1"))
 
     def test_identity_is_session_scoped_and_arguments_remain_literal(self):
         title = "Keep spaces; literal $(text) and 'quotes'"
@@ -116,6 +139,52 @@ class SessionWrapperTests(unittest.TestCase):
             # A setting that names an empty folder is refused rather than quietly using another install.
             with tempfile.TemporaryDirectory() as empty, self.assertRaisesRegex(ValueError, "executable"):
                 invocation(["brief"], dict(environment, VERK_BIN_DIR=empty))
+
+    def test_real_delegated_first_setup_in_isolated_store(self):
+        with tempfile.TemporaryDirectory(prefix="verk-delegated-setup-") as directory:
+            root = Path(directory)
+            repo = root / "new repo's checkout"
+            repo.mkdir()
+            operator = fixture_env(root)
+            env = dict(fixture_env(root, thread="setup-thread"), CODEX_SESSION_ID="setup-root")
+            subprocess.run(["git", "init", "-q", str(repo)], cwd=root, env=operator, check=True)
+
+            def run(command, child_env, code=0):
+                result = subprocess.run(command, cwd=root, env=child_env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                return result
+
+            def wrapped(*args, code=0, checkout=repo):
+                return run([sys.executable, str(SCRIPT), "--repo", str(checkout), "setup", *args], env, code)
+
+            def preview(*args):
+                return json.loads(wrapped(*args, "--json").stdout)["data"]
+
+            before = preview()
+            self.assertFalse(before["bound"])
+            self.assertIsNone(before["delegatedCommand"])
+            self.assertIsNotNone(before["approveCommand"])
+            run([str(BIN / "verk"), "setup", "--delegate", "enable"], operator)
+            plan = preview()
+            cd, checkout, join, cli, verb, *args = shlex.split(plan["delegatedCommand"])
+            self.assertEqual((cd, Path(checkout), join, cli, verb), ("cd", repo.resolve(), "&&", "vk", "setup"))
+            self.assertIn(plan["delegatedCommand"], wrapped().stdout)
+            self.assertIn("author wrapper", wrapped(*args[1:], code=2).stderr)  # unmarked, even with delegation
+            self.assertFalse(preview()["bound"])
+            wrapped(*args, checkout=checkout)
+            after = preview()
+            self.assertTrue(after["bound"])
+            self.assertEqual(after["policy"]["approvedVersion"], 1)
+            self.assertEqual(after["setupApproval"]["approved_by"], "codex:setup-root/setup-thread")
+            self.assertEqual(after["setupApproval"]["setup_delegation"], plan["delegation"]["id"])
+
+            # A change to the approved policy has only an operator command;
+            # adding the marker to it cannot widen the CLI's live delegation.
+            changed = preview("--deliver", "author")
+            self.assertIsNone(changed["delegatedCommand"])
+            operator_args = shlex.split(changed["approveCommand"])[5:]
+            self.assertIn("outside first-policy delegation", wrapped("--delegated", *operator_args, code=2).stderr)
+            self.assertEqual(preview()["policy"], after["policy"])
 
     def test_real_cli_lifecycle_in_isolated_store(self):
         with tempfile.TemporaryDirectory(prefix="verk-skill-test-") as directory:

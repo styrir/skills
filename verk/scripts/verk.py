@@ -80,6 +80,21 @@ def installed(name, environment, bin_dir=None):
     return Path(found) if found else Path.home() / ".local" / "bin" / name
 
 
+def guard_setup(args):
+    # Accept the CLI's marked command shape, not a bare --apply with a marker
+    # tacked on. Verk verifies the plan, delegation and first-policy eligibility.
+    if args[:2] == ["--delegated", "--project"] and len(args) >= 5 and args[-2] == "--apply":
+        options, values = args[1::2], args[2::2]
+        if (len(options) == len(values) and len(set(options)) == len(options)
+                and set(options) <= {"--project", "--strategy", "--completion", "--integration-ref",
+                                     "--pr-repo", "--pr-base", "--deliver", "--apply"}
+                and all(value and not value.startswith("-") for value in values)):
+            return
+    if any(arg.split("=", 1)[0] in {"--apply", "--delegated", "--delegate"} for arg in args):
+        raise ValueError("Only the delegated apply command printed by Verk setup may run in this author wrapper; "
+                         "unmarked setup approval and delegation changes are the operator's actions.")
+
+
 def invocation(arguments, environment, bin_dir=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--harness", choices=("codex", "claude-code"), default="codex")
@@ -92,8 +107,8 @@ def invocation(arguments, environment, bin_dir=None):
     verb = args[0]
     if verb not in AUTHOR_VERBS and verb != "check":
         raise ValueError(f"{verb!r} is outside this author-session wrapper; use the operator's own interface if required.")
-    if verb == "setup" and any(a == "--apply" or a.startswith("--apply=") for a in args[1:]):
-        raise ValueError("Applying setup is the operator's action; this wrapper can show setup plans only.")
+    if verb == "setup":
+        guard_setup(args[1:])
     actor, session = refuse_other_principals(options.harness, environment)
     repo = (options.repo or Path.cwd()).expanduser().resolve()
     if not repo.is_dir():
