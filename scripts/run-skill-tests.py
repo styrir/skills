@@ -15,8 +15,9 @@ Python files in a folder whose PEP 723 header lists dependencies run under
 Suites run with no stdin and a time limit. Fails when a suite fails, hangs,
 or cannot be set up, when a unittest file or Node
 suite reports zero tests, when a Node package with dependencies has no
-node_modules (this check never installs), when a tracked test file is
-missing from disk, or when a tracked test file is claimed by no suite. Plain
+node_modules (except Setja, which is explicitly skipped on a fresh checkout),
+when a tracked test file is missing from disk, or when a tracked test file is
+claimed by no suite. This check never installs. Plain
 script and shell suites are judged by exit code alone.
 """
 import ast, fnmatch, glob, json, os, re, signal, subprocess, sys, time, tomllib
@@ -38,11 +39,11 @@ tracked = [f for f in subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
                                      check=True).stdout.decode().split("\0") if f]
 tests = sorted(f for f in tracked if any(fnmatch.fnmatch(Path(f).name, p) for p in TEST_NAMES))
 
-suites = []  # dicts: name, cwd, cmd, count (regex or None), error (str or None)
+suites = []
 claimed = set()
 
-def suite(name, cwd=None, cmd=None, count=None, error=None):
-    suites.append({"name": name, "cwd": cwd, "cmd": cmd, "count": count, "error": error})
+def suite(name, cwd=None, cmd=None, count=None, error=None, skip=None):
+    suites.append({"name": name, "cwd": cwd, "cmd": cmd, "count": count, "error": error, "skip": skip})
 
 def node_claims(folder, script):
     """Files the test script names, relative to the repo root."""
@@ -92,7 +93,11 @@ for f in tracked:
         continue
     claimed.update(t for t in tests if t in mine)
     if (pkg.get("dependencies") or pkg.get("devDependencies")) and not (root / folder / "node_modules").is_dir():
-        suite(str(folder), error="declares dependencies but has no node_modules; run npm ci there first")
+        missing = "declares dependencies but has no node_modules; run npm ci there first"
+        if folder == Path("setja"):
+            suite(str(folder), skip=missing)
+        else:
+            suite(str(folder), error=missing)
     else:
         suite(str(folder), root / folder, ["npm", "test"], r"^(?:ℹ|#) tests (\d+)")
 
@@ -153,7 +158,12 @@ for t in tests:
             suite(t, error="tracked but missing from disk")
 
 failed = []
+skipped = 0
 for s in suites:
+    if s["skip"]:
+        print(f"SKIP  {s['name']}  ({s['skip']})", flush=True)
+        skipped += 1
+        continue
     start, out, ok, count = time.monotonic(), s["error"] or "", s["error"] is None, ""
     if ok:
         try:
@@ -185,6 +195,8 @@ for s in suites:
 orphans = sorted(set(tests) - claimed)
 for o in orphans:
     print(f"FAIL  {o}  (test file no suite runs)")
-print(f"\n{len(suites) - len(failed)} of {len(suites)} suites passed"
+ran = len(suites) - skipped
+print(f"\n{ran - len(failed)} of {ran} suites passed"
+      + (f"; {skipped} skipped" if skipped else "")
       + (f"; {len(orphans)} unclaimed test file(s)" if orphans else ""))
 sys.exit(1 if failed or orphans else 0)

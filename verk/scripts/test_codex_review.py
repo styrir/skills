@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -12,6 +11,7 @@ from unittest.mock import patch
 import closeout
 import codex_review
 import codex_closeout
+from verk_test_env import fixture_env, operator_env
 
 
 class DelegatedGoalTests(unittest.TestCase):
@@ -19,12 +19,12 @@ class DelegatedGoalTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.env = dict(os.environ, VERK_HOME=str(self.root / 'store'), CODEX_THREAD_ID='codex-delegation-test')
+        self.env = fixture_env(self.root, thread='codex-delegation-test')
         self.head = 'a' * 40
         self.view = {'contract': {'id': 'vk-1', 'project': 'fixture', 'kind': 'goal', 'acceptance_version': 1, 'subjects_version': 0},
                      'children': [], 'prerequisites': []}
         self.decision = {'id': 'vk-d1', 'kind': 'review', 'contract': 'vk-1', 'contracts': ['vk-1'], 'lifecycle': 'open',
-                         'responsible': 'operator:' + Path.home().owner(), 'created_at': 1,
+                         'responsible': 'operator:' + self.env['USER'], 'created_at': 1,
                          'target': {'revision': self.head}, 'bindings': {'acceptanceVersion': 1, 'subjectsVersion': 0}}
         self.folder = self.root / 'store/reviews/2026-11-02'
         self.folder.mkdir(parents=True)
@@ -132,7 +132,7 @@ class DelegatedGoalTests(unittest.TestCase):
         run('git', 'add', 'proof.txt')
         run('git', 'commit', '-qm', 'fixture')
         binary = str(Path.home() / '.local/bin/verk')
-        run(binary, 'bind', 'fixture', '--approve-policy', '--json')
+        run(binary, 'bind', 'fixture', '--approve-policy', '--json', env=operator_env(self.env))
         goal = closeout.call(repo, self.env, 'add', 'Synthetic goal', '--kind', 'goal', '--accept', 'Synthetic proof exists', '--json')['id']
         pending = closeout.closeout(repo, self.env, goal, 'proof.txt', 0, source_only=True)
         decision = closeout.call(repo, self.env, 'view', pending['reviews'][0], '--json')
@@ -403,7 +403,7 @@ class CodexStopTests(unittest.TestCase):
     def test_foreground_replacement_during_stop_keeps_the_new_request(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            env = dict(os.environ, CODEX_THREAD_ID='codex-race-test', VERK_HOME=str(root / 'store'))
+            env = fixture_env(root, thread='codex-race-test')
             path = closeout.state_path(env)
             first = {'request_id': 'one', 'repo': str(root), 'contract': 'vk-1', 'head': 'head', 'common_dir': 'git'}
             newer = dict(first, request_id='two', head='newer')
@@ -446,7 +446,7 @@ class CodexStopTests(unittest.TestCase):
     def test_unreadable_verk_stays_blocked_and_interruption_is_not_acceptance(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            env = dict(os.environ, CODEX_THREAD_ID='codex-int-test', VERK_HOME=str(root / 'store'))
+            env = fixture_env(root, thread='codex-int-test')
             path = closeout.state_path(env)
             request = {'request_id': 'one', 'repo': str(root / 'deleted'), 'contract': 'vk-1', 'head': 'H', 'common_dir': 'g'}
             closeout.save(path, request)
@@ -464,7 +464,7 @@ class CodexStopTests(unittest.TestCase):
     def test_hard_exit_during_stop_never_consumes_pending_review(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            env = dict(os.environ, CODEX_THREAD_ID='codex-crash-test', VERK_HOME=str(root / 'store'))
+            env = fixture_env(root, thread='codex-crash-test')
             path = closeout.state_path(env)
             request = {'repo': str(root), 'contract': 'vk-1', 'head': 'head', 'common_dir': 'git'}
             closeout.save(path, request)
@@ -485,7 +485,7 @@ with patch.object(closeout,'git',side_effect=git), patch.object(closeout,'call',
     def test_pending_survives_repeated_stops_and_receipt_ends_continuation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            env = dict(os.environ, CODEX_THREAD_ID='codex-stop-test', VERK_HOME=str(root / 'store'))
+            env = fixture_env(root, thread='codex-stop-test')
             path = closeout.state_path(env)
             request = {'repo': str(root), 'contract': 'vk-1', 'head': 'head', 'common_dir': 'git',
                        'delegate_approved_goals': True}
@@ -509,7 +509,7 @@ with patch.object(closeout,'git',side_effect=git), patch.object(closeout,'call',
     def test_changed_work_blocks_completion_without_verk_mutation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            env = dict(os.environ, CODEX_THREAD_ID='codex-stale-test', VERK_HOME=str(root / 'store'))
+            env = fixture_env(root, thread='codex-stale-test')
             path = closeout.state_path(env)
             closeout.save(path, {'repo': str(root), 'contract': 'vk-1', 'head': 'old', 'common_dir': 'git'})
             payload = {'hook_event_name': 'Stop', 'session_id': 'codex-stale-test', 'cwd': str(root)}
@@ -530,7 +530,7 @@ class BlockedStopLimitTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.env = dict(os.environ, CODEX_THREAD_ID='limit-test', VERK_HOME=str(self.root / 'store'))
+        self.env = fixture_env(self.root, thread='limit-test')
         self.env.pop('VERK_CLOSEOUT_READ_DIR', None)
         self.path = closeout.state_path(self.env)
         self.payload = {'hook_event_name': 'Stop', 'session_id': 'limit-test', 'cwd': str(self.root)}

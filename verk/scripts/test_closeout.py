@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import closeout
+from verk_test_env import codex_thread, fixture_env, operator_env
 
 
 class CloseoutTests(unittest.TestCase):
@@ -21,10 +22,7 @@ class CloseoutTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name) / "repo"
         self.repo.mkdir()
-        self.env = dict(os.environ, CODEX_THREAD_ID="closeout-test", VERK_HOME=str(Path(self.tmp.name) / "store"))
-        self.env.pop("VERK_REVIEWER", None)
-        self.env.pop("VERK_ACTOR", None)
-        self.env.pop("VERK_SESSION", None)
+        self.env = fixture_env(Path(self.tmp.name), thread="closeout-test")
         for args in [("init", "-q"), ("config", "user.name", "Synthetic test"),
                      ("config", "user.email", "test@example.invalid")]:
             self.git(*args)
@@ -34,27 +32,31 @@ class CloseoutTests(unittest.TestCase):
         self.head = closeout.git(self.repo, "rev-parse", "HEAD")
 
     def git(self, *args):
-        subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.repo), *args], env=self.env, check=True, capture_output=True)
 
     def test_real_review_only_route_waits_for_an_independent_verdict(self):
         binary = Path.home() / ".local/bin/verk"
         # Operator fixture setup is isolated; author commands retain their own identity.
-        subprocess.run([str(binary), "bind", "synthetic", "--approve-policy", "--json"], cwd=self.repo, env=self.env,
+        subprocess.run([str(binary), "bind", "synthetic", "--approve-policy", "--json"], cwd=self.repo, env=operator_env(self.env),
                        check=True, capture_output=True)
-        added = closeout.call(self.repo, self.env, "add", "Synthetic code", "--kind", "code", "--accept", "Synthetic proof exists", "--start", "--json")
+        # A native Codex subagent carries the root session and a distinct thread.
+        author = dict(self.env, CODEX_THREAD_ID="fixture-subagent")
+        added = closeout.call(self.repo, author, "add", "Synthetic code", "--kind", "code", "--accept", "Synthetic proof exists", "--start", "--json")
         contract = added["id"]
-        result = closeout.closeout(self.repo, self.env, contract, "proof.txt", 0, source_only=True)
+        self.assertEqual(added["start"]["attempt"]["session"], "closeout-test")
+        result = closeout.closeout(self.repo, author, contract, "proof.txt", 0, source_only=True)
+        self.assertEqual(closeout.state_path(author).stem, "fixture-subagent")
         self.assertEqual(result["status"], "review_pending")
         view = closeout.call(self.repo, self.env, "view", contract, "--json")
         self.assertEqual(view["receipts"], [])
         self.assertEqual(view["reviews"][0]["lifecycle"], "open")
-        self.assertEqual(view["attempts"][0]["actor"], "codex:closeout-test")
+        self.assertEqual(view["attempts"][0]["actor"], "codex:closeout-test/fixture-subagent")
         self.assertIn("Source-only acceptance explicitly declared", view["checkpoint"]["next"])
         old_review = view["reviews"][0]["decision"]
         (self.repo / "proof.txt").write_text("Corrected synthetic proof")
         self.git("commit", "-qam", "corrected proof")
         self.head = closeout.git(self.repo, "rev-parse", "HEAD")
-        resumed = dict(self.env, CODEX_THREAD_ID="resumed-session")
+        resumed = codex_thread(self.env, "resumed-session")
         closeout.call(self.repo, resumed, "start", contract, "--json")
         result = closeout.closeout(self.repo, resumed, contract, "proof.txt", 0, source_only=True)
         self.assertEqual(result["status"], "review_pending")
@@ -75,9 +77,9 @@ class CloseoutTests(unittest.TestCase):
     def test_lapsed_attempt_cannot_checkpoint_or_prove_later_work(self):
         binary = Path.home() / ".local/bin/verk"
         env = dict(self.env, VERK_LEASE_TTL_MS="2500")
-        subprocess.run([str(binary), "bind", "synthetic", "--approve-policy", "--json"], cwd=self.repo, env=env,
+        subprocess.run([str(binary), "bind", "synthetic", "--approve-policy", "--json"], cwd=self.repo, env=operator_env(env),
                        check=True, capture_output=True)
-        rival_env = dict(env, CODEX_THREAD_ID="rival-session")
+        rival_env = codex_thread(env, "rival-session")
         real_call = closeout.call
         for rival in ("same session, other contract", "other session, same contract"):
             with self.subTest(rival=rival):

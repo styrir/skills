@@ -11,12 +11,17 @@ import sys
 AUTHOR_VERBS = {"brief", "view", "add", "set", "need", "drop", "start", "checkpoint", "ask", "reconcile", "setup", "help"}
 
 
+def valid_session(value):
+    return bool(value and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value) and value not in {".", ".."})
+
+
 def session_identity(harness, environment):
-    session = (environment.get("CLAUDE_CODE_SESSION_ID") if harness == "claude-code" else
-               environment.get("CODEX_THREAD_ID") or environment.get("CODEX_SESSION_ID"))
-    if not session or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", session):
+    """The executing thread (also the key for thread-local closeout state)."""
+    thread = (environment.get("CLAUDE_CODE_SESSION_ID") if harness == "claude-code" else
+              environment.get("CODEX_THREAD_ID") or environment.get("CODEX_SESSION_ID"))
+    if not valid_session(thread):
         raise ValueError(f"{harness} session identity is unavailable; no Verk command was run.")
-    return session
+    return thread
 
 
 def installed(name, environment, bin_dir=None):
@@ -42,7 +47,12 @@ def invocation(arguments, environment, bin_dir=None):
         raise ValueError(f"{verb!r} is outside this author-session wrapper; use the operator's own interface if required.")
     if verb == "setup" and any(a == "--apply" or a.startswith("--apply=") for a in args[1:]):
         raise ValueError("Applying setup is the operator's action; this wrapper can show setup plans only.")
-    session = session_identity(options.harness, environment)
+    thread = session_identity(options.harness, environment)
+    session = thread
+    if options.harness == "codex":
+        session = environment.get("CODEX_SESSION_ID") or thread
+        if not valid_session(session):
+            raise ValueError("Codex root session identity is invalid; no Verk command was run.")
     repo = (options.repo or Path.cwd()).expanduser().resolve()
     if not repo.is_dir():
         raise ValueError(f"Repository directory does not exist: {repo}")
@@ -50,7 +60,10 @@ def invocation(arguments, environment, bin_dir=None):
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise ValueError(f"Installed executable is unavailable: {binary}")
     env = dict(environment)
-    env["VERK_ACTOR"] = f"{options.harness}:{session}"
+    actor = f"{options.harness}:{session}"
+    if thread != session:
+        actor += f"/{thread}"
+    env["VERK_ACTOR"] = actor
     env["VERK_SESSION"] = session
     env.pop("VERK_REVIEWER", None)
     command = [str(binary), *(args[1:] if verb == "check" else args)]

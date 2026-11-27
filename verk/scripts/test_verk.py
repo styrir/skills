@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+from verk_test_env import fixture_env
 import sys
 import tempfile
 import unittest
@@ -77,11 +78,11 @@ class SessionWrapperTests(unittest.TestCase):
             root = Path(directory)
             repo = root / "repo"
             repo.mkdir()
-            env = dict(os.environ, VERK_HOME=str(root / "store"), CODEX_THREAD_ID="skill-test-session",
+            operator = fixture_env(root)
+            env = dict(fixture_env(root, thread="skill-test-session"),
                        VERK_ACTOR="operator:must-not-carry", VERK_SESSION="must-not-carry")
-            env.pop("VERK_REVIEWER", None)
-            def run(command):
-                result = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True)
+            def run(command, child_env=operator):
+                result = subprocess.run(command, cwd=repo, env=child_env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 return result
             run(["git", "init", "-q"])
@@ -90,7 +91,7 @@ class SessionWrapperTests(unittest.TestCase):
             # Fixture-only binding in the temporary store. No live policy is approved.
             run([str(BIN / "verk"), "bind", "skill-test", "--json"])
             def wrapped(*args):
-                return json.loads(run([sys.executable, str(SCRIPT), "--repo", str(repo), *args]).stdout)
+                return json.loads(run([sys.executable, str(SCRIPT), "--repo", str(repo), *args], env).stdout)
             title = "A quoted task with spaces; literal punctuation"
             added = wrapped("add", title, "--kind", "ops", "--start", "--json")
             self.assertEqual(added["data"]["title"], title)

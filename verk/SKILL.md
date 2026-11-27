@@ -15,7 +15,7 @@ Use the bundled session wrapper for every Verk command:
 python3 <skill-dir>/scripts/verk.py --repo /absolute/project/path brief --json
 ```
 
-Resolve `<skill-dir>` from this skill's location. `--repo` selects the real repository, not this chat's artifact directory. Read its guidance and the brief before choosing work. The wrapper calls the installed `~/.local/bin/verk` or `verk-check` with argument arrays, preserving quoted text. It sets `VERK_ACTOR=codex:<current-thread>` and `VERK_SESSION` from the host's `CODEX_THREAD_ID` (or `CODEX_SESSION_ID`), rather than acting as the operator. If identity or the executable is missing, stop and report it; do not silently call the CLI as the operator.
+Resolve `<skill-dir>` from this skill's location. `--repo` selects the real repository, not this chat's artifact directory. Read its guidance and the brief before choosing work. The wrapper calls the installed `~/.local/bin/verk` or `verk-check` with argument arrays, preserving quoted text. It uses the host's `CODEX_SESSION_ID` as `VERK_SESSION` and stamps `VERK_ACTOR=codex:<session>` or `codex:<session>/<thread>` when `CODEX_THREAD_ID` differs. If the host provides only a thread ID, the wrapper uses it as the session ID. It does not act as the operator. If identity or the executable is missing, stop and report it; do not silently call the CLI as the operator.
 
 This is a chat workflow, not a persistent side panel or an edit-enforcement hook. The packaged plugin adds an opt-in Stop follow-up for explicitly requested closeouts. Read [desktop integration](references/desktop.md) when changing hooks, packaging a plugin, comparing Claude Code/Pi integration, or diagnosing discovery.
 
