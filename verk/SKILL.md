@@ -19,10 +19,9 @@ Resolve `<skill-dir>` from this skill's location. `--repo` selects the real repo
 
 This is a chat workflow, not a persistent side panel or an edit-enforcement hook. The packaged plugin adds an opt-in Stop follow-up for explicitly requested closeouts. Read [desktop integration](references/desktop.md) when changing hooks, packaging a plugin, comparing Claude Code/Pi integration, or diagnosing discovery.
 
-For Claude Code, explicitly pass `--harness claude-code` to both wrappers and
-supply `CLAUDE_CODE_SESSION_ID` from the actual Claude session. The mod supplies
-this SDK identity itself. Codex remains the default; neither route accepts an
-operator or reviewer role. Claude pending markers have their own harness prefix.
+The wrapper serves two routes only: Codex desktop, and the explicit Claude Code closeout (pass `--harness claude-code` to the closeout helper, with `CLAUDE_CODE_SESSION_ID` from the actual Claude session). Everywhere else, use `verk` itself: Pi, Claude Code's own shell, Codex CLI and reviewer sessions get their identity from their own integration, and the wrapper never supplies one.
+
+The wrapper never overwrites another principal. It refuses, before running anything, when the environment shows another harness's session variable or marker (for example `PI_CODING_AGENT`, `CLAUDE_CODE_SESSION_ID` under Codex, `CODEX_THREAD_ID` under Claude), when `VERK_ACTOR` or `VERK_SESSION` already names a different principal (equal or absent values are fine), or under `VERK_REVIEWER=1`. A refusal is not a failure to work around: run `verk` directly where your harness supplies your identity. Neither route accepts an operator or reviewer role. Claude pending markers have their own harness prefix.
 
 ## Work lifecycle
 
@@ -74,12 +73,12 @@ operator delegates automatic goal completion, add `--delegate-approved-goals`;
 Codex records that delegated action only after a matching independent approval.
 Read [Codex review completion](references/codex-review-completion.md) for scope,
 authorization, report validation and the native Stop contract. Claude retains
-its separate behavior. Never ask the operator to run terminal review commands.
+its separate behavior. Never ask the operator to run terminal review commands: when a review is theirs to answer, the action comes from Verk's own notice.
 
 Read the structured outcome. `receipt` names a receipt covering current HEAD. `review_pending` means the existing independent reviewer still has work; wait or inspect the review, repair findings and request closeout again. `needs_action` and command errors remain unfinished; an open review whose reviewer failed or could not assess reports `needs_action`, because no verdict is coming by itself. Exit 3 means pending/action needed, not success. Tests, commit, source publication, installation and live acceptance remain separate evidence.
 
 The declaration and committed proof paths are recorded in Verk before checks or review.
-Only the latest pending explicit request leaves a session-scoped marker in `~/.cache/verk-closeout/`. A newer pending closeout supersedes the previous hook request; Verk retains both tasks. The plugin Stop hook consumes it once, refuses changed/dirty work and reports the current result. It never runs tests at Stop, changes policy or starts a permanent service. Codex alone may complete an explicitly delegated, independently approved goal through its adapter; the other harness routes do not inherit this behavior. Ordinary turns with no request do nothing. Hook trust is the operator's action; if the host has not loaded/trusted the hook, use the foreground helper and report that qualification limit. The marker/result files are disposable requests and observations; Verk remains the authority.
+Only the latest pending explicit request leaves a session-scoped marker in `~/.cache/verk-closeout/`. A newer pending closeout supersedes the previous hook request; Verk retains both tasks. The plugin Stop hook consumes it once, refuses changed/dirty work and reports the current result. It never runs tests at Stop, changes policy or starts a permanent service. Codex alone may complete an explicitly delegated, independently approved goal through its adapter; the other harness routes do not inherit this behavior. Codex's Stop also reads the author's brief `exceptions`, with or without a request, and relays each entry's `action` verbatim once per decision or landing and state (a read only: no reconcile or closeout; a reviewer launch gets nothing). Otherwise ordinary turns with no request do nothing. Hook trust is the operator's action; if the host has not loaded/trusted the hook, use the foreground helper and report that qualification limit. The marker/result files are disposable requests and observations; Verk remains the authority.
 
 ## Reviews and rejections
 

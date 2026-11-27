@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import closeout
+import codex_closeout
 from verk_test_env import codex_thread, fixture_env, operator_env
 
 
@@ -347,6 +348,127 @@ with patch.object(closeout,'call',side_effect=lambda *a,**k:os._exit(17)):
         self.assertEqual(record["repo"], str(self.repo.resolve()))
         self.assertTrue(record["common_dir"].endswith(".git"))
         self.assertEqual(record["bindings"], {"acceptanceVersion": 1, "subjectsVersion": 0, "policyVersion": 2})
+
+    def foreign_environments(self):
+        codex = {"CODEX_THREAD_ID": "closeout-test", "VERK_HOME": self.env["VERK_HOME"]}
+        return [("codex", dict(codex, CLAUDE_CODE_SESSION_ID="claude")), ("codex", dict(codex, PI_CODING_AGENT="true")),
+                ("codex", dict(codex, VERK_ACTOR="pi:someone")), ("codex", dict(codex, VERK_SESSION="someone")),
+                ("codex", dict(codex, VERK_REVIEWER="1")),
+                ("claude-code", {"CLAUDE_CODE_SESSION_ID": "closeout-test", "CODEX_THREAD_ID": "codex"}),
+                ("claude-code", {"CLAUDE_CODE_SESSION_ID": "closeout-test", "PI_CODING_AGENT": "true"}),
+                ("claude-code", {"CLAUDE_CODE_SESSION_ID": "closeout-test", "VERK_REVIEWER": "1"})]
+
+    def test_foreground_routes_refuse_another_principal_before_any_subprocess_or_request_lookup(self):
+        shielded = [patch.object(closeout.subprocess, "run", side_effect=AssertionError("ran a subprocess")),
+                    patch.object(closeout.subprocess, "check_output", side_effect=AssertionError("ran git")),
+                    patch.object(closeout, "read_request", side_effect=AssertionError("looked up a request")),
+                    patch.object(closeout, "request_lock", side_effect=AssertionError("took a lock"))]
+        with contextlib.ExitStack() as stack, patch("sys.stderr"):
+            for guard in shielded:
+                stack.enter_context(guard)
+            for harness, environment in self.foreign_environments():
+                env = dict(environment, VERK_CLOSEOUT_HARNESS=harness)
+                with self.subTest(harness=harness, environment=environment):
+                    with self.assertRaises(ValueError):
+                        closeout.closeout(self.repo, env, "vk-1", None, 0, source_only=True)
+                    for name in closeout.OPERATIONS:
+                        self.assertEqual(closeout.operation(name, ["--repo", str(self.repo), "--id", "vk-1"], harness, env), 2)
+                    if harness == "codex":
+                        with self.assertRaises(ValueError):
+                            codex_closeout.closeout(self.repo, env, "vk-1", None, 0, source_only=True)
+        self.assertFalse(list(Path(self.env["VERK_HOME"]).glob("**/*")))
+
+    def exceptions_brief(self, entries, verbs=None):
+        def brief(repo, scoped, verb, *args, **kwargs):
+            if verbs is not None:
+                verbs.append((verb, scoped["CODEX_THREAD_ID"]))
+            self.assertEqual(verb, "brief")  # the only operation an exception read performs
+            return {"exceptions": entries}
+        return patch.object(closeout, "call", side_effect=brief)
+
+    def test_stop_with_no_request_relays_each_exception_once(self):
+        payload = {"hook_event_name": "Stop", "session_id": "closeout-test", "cwd": str(self.repo)}
+        review = {"kind": "review", "decision": "vk-d1", "contract": "vk-1", "state": "proposed", "action": None}
+        delivery = {"kind": "delivery", "landing": "vk-l1", "contract": "vk-2", "state": "blocked", "action": None}
+        for entry, named in ((review, "vk-d1"), (delivery, "vk-l1")):
+            with self.subTest(kind=entry["kind"]):
+                path = closeout.state_path(self.env)
+                for leftover in path.parent.glob("closeout-test*"):
+                    leftover.unlink()
+                verbs = []
+                with self.exceptions_brief([entry], verbs):
+                    first = codex_closeout.hook(payload, self.env)
+                    again = codex_closeout.hook(payload, self.env)
+                self.assertEqual(list(first), ["systemMessage"])
+                self.assertEqual(first["systemMessage"].count("\n"), 0)
+                self.assertIn(named, first["systemMessage"])
+                self.assertIn("Verk's brief", first["systemMessage"])  # no action yet: names it and points to Verk
+                self.assertEqual(again, {})
+                self.assertEqual(verbs, [("brief", "closeout-test")] * 2)  # author-scoped, read only
+        # A new state of the same decision is said again.
+        with self.exceptions_brief([dict(review, state="not_assessed")]):
+            self.assertIn("not_assessed", codex_closeout.hook(payload, self.env)["systemMessage"])
+
+    def test_stop_relays_the_action_verbatim(self):
+        payload = {"hook_event_name": "Stop", "session_id": "closeout-test", "cwd": str(self.repo)}
+        action = "vk answer vk-d1 'approve `x` $(y) \"z\"' --reject"
+        entry = {"kind": "review", "decision": "vk-d1", "contract": "vk-1", "state": "proposed", "action": action}
+        with self.exceptions_brief([entry]):
+            self.assertTrue(codex_closeout.hook(payload, self.env)["systemMessage"].endswith(": " + action))
+
+    def test_stop_relays_exceptions_beside_a_pending_request_and_leaves_it_pending(self):
+        path, request, payload = self.pending()
+        entry = {"kind": "review", "decision": "vk-d1", "contract": "vk-9", "state": "pending", "action": None}
+        def read(repo, scoped, verb, *args, **kwargs):
+            if verb == "brief":
+                return {"exceptions": [entry]}
+            if verb == "reconcile":
+                self.assertEqual(args[:2], ("--id", "vk-1"))  # the request's own closeout step, never for the exception's contract
+                return {}
+            if verb == "view":
+                return {"state": "open", "receipts": [], "reviews": [{"decision": "vk-d9", "lifecycle": "open", "verdict": None}],
+                        "policy": {"checks": []}, "contract": {"id": "vk-1"}}
+            self.fail(f"unexpected {verb}")
+        with patch.object(closeout, "call", side_effect=read):
+            result = codex_closeout.hook(payload, self.env)
+        self.assertIn("vk-d1", result["systemMessage"])
+        self.assertTrue(path.exists())
+
+    def test_a_reviewer_launch_hears_no_exceptions(self):
+        payload = {"hook_event_name": "Stop", "session_id": "closeout-test", "cwd": str(self.repo)}
+        env = dict(self.env, VERK_REVIEWER="1", VERK_ACTOR="codex-reviewer:closeout-test")
+        with patch.object(closeout, "call", side_effect=AssertionError("called Verk")):
+            self.assertEqual(codex_closeout.hook(payload, env), {})
+
+    def test_a_reviewer_launch_stops_before_any_lock_or_request_read(self):
+        path, request, payload = self.pending()
+        before = path.read_bytes()
+        for harness, runner in (("codex", codex_closeout.hook), ("codex", closeout.hook), ("claude-code", closeout.hook)):
+            env = dict(self.env, VERK_REVIEWER="1", VERK_ACTOR=f"{harness}-reviewer:closeout-test", VERK_CLOSEOUT_HARNESS=harness)
+            with self.subTest(harness=harness, runner=runner.__module__), \
+                    patch.object(closeout, "call", side_effect=AssertionError("called Verk")), \
+                    patch.object(closeout, "request_lock", side_effect=AssertionError("took a lock")), \
+                    patch.object(closeout, "read_request", side_effect=AssertionError("read a request")):
+                self.assertEqual(runner(payload, env), {})
+                self.assertEqual(runner("not even a payload", env), {})
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(path.with_suffix(".lock").exists())
+        self.assertFalse(path.with_suffix(".result.json").exists())
+
+    def test_stop_acts_as_the_payloads_author_on_a_cleaned_copy(self):
+        for runner in (closeout.hook, codex_closeout.hook):
+            path, request, payload = self.pending()
+            seen = []
+            def invoke(repo, scoped, *args, **kwargs):
+                command, _, author = closeout.invocation(["--harness", "codex", "brief"], scoped)
+                seen.append((author["VERK_ACTOR"], author["VERK_SESSION"], tuple(sorted(set(scoped) & {"PI_CODING_AGENT", "CLAUDE_CODE_SESSION_ID", "VERK_REVIEWER"}))))
+                return {"state": "satisfied", "receipts": [{"id": "vk-r1", "revision": self.head}]}
+            env = dict(self.env, PI_CODING_AGENT="true", VERK_ACTOR="pi:the-parent", VERK_SESSION="the-parent",
+                       VERK_CLOSEOUT_HARNESS="codex")
+            with self.subTest(runner=runner.__module__), patch.object(closeout, "call", side_effect=invoke):
+                self.assertIn("receipt", runner(payload, env)["systemMessage"])
+            self.assertEqual(set(seen), {("codex:closeout-test", "closeout-test", ())})
+            self.assertFalse(path.exists())
 
     def test_dirty_work_is_never_submitted(self):
         (self.repo / "proof.txt").write_text("uncommitted")
