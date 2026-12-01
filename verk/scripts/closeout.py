@@ -297,9 +297,14 @@ def admitted_at(check, head):
 
 
 def check_named(view, name, head):
-    check = next((c for c in view["policy"]["checks"] if c["name"] == name), None)
+    policy = view["policy"]
+    if policy.get("check_revision", head) != head:
+        raise ValueError(f"Verk no longer shows check applicability at {head}; inspect the current proof before retrying")
+    check = next((c for c in policy["checks"] if c["name"] == name), None)
     if check is None:
         raise ValueError(f"Check {name} is no longer in the policy; nothing was claimed for it at {head}")
+    if check.get("required") is False:
+        raise ValueError(f"Check {name} no longer applies at {head}; retry closeout with the current scope")
     if "evidence" not in check:  # Fail closed: without this list a zero exit can't be told from admission.
         raise ValueError("The installed Verk shows no per-check evidence; update Verk before closeout")
     return check
@@ -343,8 +348,12 @@ def closeout(repo, env, contract, proof, wait, qualification=None, source_only=F
             attempt = (call(repo, env, "start", contract, "--json").get("attempt") or {}).get("id")
             if not attempt:
                 raise ValueError(f"Verk start returned no attempt for {contract}")
-            checks = applicable_checks(view["policy"], head)
+            policy = view["policy"]
+            stale_scope = policy.get("check_revision", head) != head
+            checks = applicable_checks(policy, head)
             proofs = list(dict.fromkeys(p for p in [proof, qualification] if p))
+            if stale_scope and not proofs:
+                raise ValueError(f"Verk shows check applicability for another revision; use --proof with a committed path at {head}")
             if not checks and not proofs:
                 raise ValueError("Review-only code needs --proof pointing to a committed repository file")
             declaration = f"Qualification record: {qualification}" if qualification else "Source-only acceptance explicitly declared"
@@ -352,7 +361,14 @@ def closeout(repo, env, contract, proof, wait, qualification=None, source_only=F
             for item in proofs:
                 checkpoint.extend(["--proof", item])
             # Persist the declaration and evidence before any check can open a review.
-            call(repo, env, *checkpoint, *(["--keep"] if checks else []), "--json")
+            call(repo, env, *checkpoint, *(["--keep"] if checks or stale_scope else []), "--json")
+            if stale_scope:
+                # The path proof binds the replacement revision before we select its producers.
+                seen = current(repo, env, contract, attempt)
+                policy = seen["policy"]
+                if policy.get("check_revision", head) != head:
+                    raise ValueError(f"Verk did not establish check applicability at {head}; inspect the submitted proof")
+                checks = applicable_checks(policy, head)
             admitted = False
             for name in [check["name"] for check in checks]:
                 # Decide from a fresh view each time: an earlier check can run for minutes, and terms can move meanwhile.

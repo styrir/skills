@@ -93,25 +93,31 @@ class CloseoutTests(unittest.TestCase):
         (self.repo / "proof.txt").write_text("Edited documentation")
         self.git("commit", "-qam", "docs only")
 
-        for required in ([], ["test"]):
-            with self.subTest(required=required):
-                if required:
+        contract = closeout.call(self.repo, self.env, "add", "Synthetic scoped code", "--kind", "code",
+                                 "--accept", "Synthetic proof exists", "--start", "--json")["id"]
+        previous = None
+        for label, required in (("docs only", []), ("docs retry", []), ("mixed retry", ["test"])):
+            with self.subTest(case=label):
+                if label == "docs retry":
+                    (self.repo / "proof.txt").write_text("Corrected documentation")
+                    self.git("commit", "-qam", label)
+                if label == "mixed retry":
                     (self.repo / "src").mkdir()
                     (self.repo / "src" / "example.txt").write_text("Synthetic source")
                     self.git("add", "src")
-                    self.git("commit", "-qm", "source and docs")
+                    self.git("commit", "-qm", label)
                 head = closeout.git(self.repo, "rev-parse", "HEAD")
-                author = codex_thread(self.env, "mixed" if required else "docs-only")
-                contract = closeout.call(self.repo, author, "add", "Synthetic scoped code", "--kind", "code",
-                                         "--accept", "Synthetic proof exists", "--start", "--json")["id"]
+                view = closeout.call(self.repo, self.env, "view", contract, "--json")
+                self.assertEqual(view["policy"]["check_revision"], previous or head)
                 with patch.object(closeout, "call", wraps=closeout.call) as calls:
-                    result = closeout.closeout(self.repo, author, contract, "proof.txt", 0, source_only=True)
+                    result = closeout.closeout(self.repo, self.env, contract, "proof.txt", 0, source_only=True)
                 self.assertEqual([c.args[3] for c in calls.call_args_list if c.args[2] == "check"], required)
                 self.assertEqual(result["status"], "review_pending")
                 self.assertEqual(result["outcomes"]["coverage"]["checks_admitted"], required)
                 self.assertEqual(result["outcomes"]["coverage"]["checks_not_admitted"], [])
-                decision = closeout.call(self.repo, author, "view", result["reviews"][-1], "--json")
+                decision = closeout.call(self.repo, self.env, "view", result["reviews"][-1], "--json")
                 self.assertEqual(decision["target"]["revision"], head)
+                previous = head
 
     def test_scoped_skip_for_an_older_revision_does_not_skip_the_current_check(self):
         check = {"name": "test", "required": False}
