@@ -75,6 +75,49 @@ class CloseoutTests(unittest.TestCase):
         with patch.object(closeout, "call", side_effect=AssertionError("duplicate hook called Verk")):
             self.assertEqual(closeout.hook(payload, self.env), {})
 
+    def test_scoped_checks_submit_docs_only_and_mixed_changes_for_review(self):
+        policy = {
+            "v": 1,
+            "integration": {"ref": "refs/heads/base"},
+            "checks": {"test": {"run": "true", "paths": ["src/"]},
+                       "lint": {"run": "false", "paths": ["scripts/"]}},
+            "kinds": {"code": {"checks": ["test", "lint"], "review": True}},
+        }
+        (self.repo / "verk-policy.json").write_text(json.dumps(policy))
+        self.git("add", "verk-policy.json")
+        self.git("commit", "-qm", "scoped policy")
+        self.git("branch", "base")
+        binary = Path.home() / ".local/bin/verk"
+        subprocess.run([str(binary), "bind", "synthetic", "--approve-policy", "--json"], cwd=self.repo,
+                       env=operator_env(self.env), check=True, capture_output=True)
+        (self.repo / "proof.txt").write_text("Edited documentation")
+        self.git("commit", "-qam", "docs only")
+
+        for required in ([], ["test"]):
+            with self.subTest(required=required):
+                if required:
+                    (self.repo / "src").mkdir()
+                    (self.repo / "src" / "example.txt").write_text("Synthetic source")
+                    self.git("add", "src")
+                    self.git("commit", "-qm", "source and docs")
+                head = closeout.git(self.repo, "rev-parse", "HEAD")
+                author = codex_thread(self.env, "mixed" if required else "docs-only")
+                contract = closeout.call(self.repo, author, "add", "Synthetic scoped code", "--kind", "code",
+                                         "--accept", "Synthetic proof exists", "--start", "--json")["id"]
+                with patch.object(closeout, "call", wraps=closeout.call) as calls:
+                    result = closeout.closeout(self.repo, author, contract, "proof.txt", 0, source_only=True)
+                self.assertEqual([c.args[3] for c in calls.call_args_list if c.args[2] == "check"], required)
+                self.assertEqual(result["status"], "review_pending")
+                self.assertEqual(result["outcomes"]["coverage"]["checks_admitted"], required)
+                self.assertEqual(result["outcomes"]["coverage"]["checks_not_admitted"], [])
+                decision = closeout.call(self.repo, author, "view", result["reviews"][-1], "--json")
+                self.assertEqual(decision["target"]["revision"], head)
+
+    def test_scoped_skip_for_an_older_revision_does_not_skip_the_current_check(self):
+        check = {"name": "test", "required": False}
+        policy = {"check_revision": "0" * 40, "checks": [check]}
+        self.assertEqual(closeout.applicable_checks(policy, self.head), [check])
+
     def test_lapsed_attempt_cannot_checkpoint_or_prove_later_work(self):
         binary = Path.home() / ".local/bin/verk"
         env = dict(self.env, VERK_LEASE_TTL_MS="2500")

@@ -166,6 +166,14 @@ NEXT_ACTION = {
 }
 
 
+def applicable_checks(policy, head):
+    checks = policy.get("checks", [])
+    # A view may show applicability at a prior submission. Only skip checks for this revision.
+    if policy.get("check_revision", head) != head:
+        return checks
+    return [check for check in checks if check.get("required") is not False]
+
+
 def outcomes(env, view, head, receipt=None):
     """Review, gate, admission and receipt as separate facts, plus the one outcome they add up to. Reads only."""
     reviews = view.get("reviews") or []
@@ -184,7 +192,7 @@ def outcomes(env, view, head, receipt=None):
     decider = (row or {}).get("decider")
     gate = "not_run" if not decider else "unavailable" if decider.get("error") else decider.get("verdict", "unavailable")
     admission = []
-    for check in (view.get("policy") or {}).get("checks", []):
+    for check in applicable_checks(view.get("policy") or {}, head):
         runs = check.get("evidence")
         state = ("unknown" if runs is None else "admitted" if admitted_at(check, head) else "none" if not runs
                  else "stale" if any(e.get("bindings_current") is False for e in runs)
@@ -335,7 +343,7 @@ def closeout(repo, env, contract, proof, wait, qualification=None, source_only=F
             attempt = (call(repo, env, "start", contract, "--json").get("attempt") or {}).get("id")
             if not attempt:
                 raise ValueError(f"Verk start returned no attempt for {contract}")
-            checks = view["policy"]["checks"]
+            checks = applicable_checks(view["policy"], head)
             proofs = list(dict.fromkeys(p for p in [proof, qualification] if p))
             if not checks and not proofs:
                 raise ValueError("Review-only code needs --proof pointing to a committed repository file")
