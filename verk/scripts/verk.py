@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-AUTHOR_VERBS = {"brief", "view", "add", "set", "need", "drop", "start", "checkpoint", "ask", "reconcile", "setup", "help"}
+AUTHOR_VERBS = {"brief", "view", "add", "set", "need", "drop", "start", "checkpoint", "ask", "reconcile", "pr", "setup", "help"}
 
 
 def valid_session(value):

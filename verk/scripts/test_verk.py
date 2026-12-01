@@ -186,6 +186,31 @@ class SessionWrapperTests(unittest.TestCase):
             self.assertIn("outside first-policy delegation", wrapped("--delegated", *operator_args, code=2).stderr)
             self.assertEqual(preview()["policy"], after["policy"])
 
+    def test_bind_and_inspect_pr_as_current_author(self):
+        with tempfile.TemporaryDirectory(prefix="verk-pr-test-") as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            operator = fixture_env(root)
+            author = fixture_env(root, thread="pr-thread")
+            subprocess.run(["git", "init", "-q", str(repo)], env=operator, check=True)
+            policy = {"v": 1, "integration": {"ref": "refs/heads/main"}, "delivery": {
+                "strategy": "pull_request", "completion": "pr_ready",
+                "pull_request": {"host": "github.com", "repo": "sample/project", "base": "main"}}}
+            (repo / "verk-policy.json").write_text(json.dumps(policy))
+            subprocess.run([str(BIN / "verk"), "bind", "sample", "--approve-policy"],
+                           cwd=repo, env=operator, check=True, capture_output=True)
+
+            def wrapped(*args):
+                output = subprocess.check_output([sys.executable, str(SCRIPT), "--repo", str(repo),
+                                                  *args, "--json"], env=author)
+                return json.loads(output)["data"]
+
+            contract = wrapped("add", "Fixture change", "--kind", "code", "--accept", "Fixture verified")["id"]
+            url = "https://github.com/sample/project/pull/17"
+            binding = wrapped("pr", contract, "--url", url)["pull_request"]
+            self.assertEqual((binding["actor"], binding["url"]), ("codex:pr-thread", url))
+            self.assertEqual(wrapped("pr", contract)["pull_request"], binding)
+
     def test_real_cli_lifecycle_in_isolated_store(self):
         with tempfile.TemporaryDirectory(prefix="verk-skill-test-") as directory:
             root = Path(directory)
