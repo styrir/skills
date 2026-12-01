@@ -75,13 +75,12 @@ class CloseoutTests(unittest.TestCase):
         with patch.object(closeout, "call", side_effect=AssertionError("duplicate hook called Verk")):
             self.assertEqual(closeout.hook(payload, self.env), {})
 
-    def test_scoped_checks_submit_docs_only_and_mixed_changes_for_review(self):
+    def bind_scoped_policy(self, checks):
         policy = {
             "v": 1,
             "integration": {"ref": "refs/heads/base"},
-            "checks": {"test": {"run": "true", "paths": ["src/"]},
-                       "lint": {"run": "false", "paths": ["scripts/"]}},
-            "kinds": {"code": {"checks": ["test", "lint"], "review": True}},
+            "checks": checks,
+            "kinds": {"code": {"checks": list(checks), "review": True}},
         }
         (self.repo / "verk-policy.json").write_text(json.dumps(policy))
         self.git("add", "verk-policy.json")
@@ -90,6 +89,10 @@ class CloseoutTests(unittest.TestCase):
         binary = Path.home() / ".local/bin/verk"
         subprocess.run([str(binary), "bind", "synthetic", "--approve-policy", "--json"], cwd=self.repo,
                        env=operator_env(self.env), check=True, capture_output=True)
+
+    def test_scoped_checks_submit_docs_only_and_mixed_changes_for_review(self):
+        self.bind_scoped_policy({"test": {"run": "true", "paths": ["src/"]},
+                                 "lint": {"run": "false", "paths": ["scripts/"]}})
         (self.repo / "proof.txt").write_text("Edited documentation")
         self.git("commit", "-qam", "docs only")
 
@@ -118,6 +121,46 @@ class CloseoutTests(unittest.TestCase):
                 decision = closeout.call(self.repo, self.env, "view", result["reviews"][-1], "--json")
                 self.assertEqual(decision["target"]["revision"], head)
                 previous = head
+
+    def test_scoped_retry_without_path_proof_uses_current_producer_applicability(self):
+        self.bind_scoped_policy({"test": {"run": "true", "paths": ["src/"]},
+                                 "typecheck": {"run": "test -s src/fixed.txt", "paths": ["src/"]},
+                                 "lint": {"run": "touch skipped-check-ran", "paths": ["scripts/"]}})
+        source = self.repo / "src"
+        source.mkdir()
+        (source / "example.txt").write_text("Synthetic source")
+        self.git("add", "src")
+        self.git("commit", "-qm", "partial check evidence")
+        old_head = closeout.git(self.repo, "rev-parse", "HEAD")
+        contract = closeout.call(self.repo, self.env, "add", "Synthetic scoped code", "--kind", "code",
+                                 "--accept", "Applicable source checks pass", "--start", "--json")["id"]
+        with self.assertRaisesRegex(ValueError, "typecheck failed"):
+            closeout.closeout(self.repo, self.env, contract, None, 0, source_only=True)
+
+        (source / "fixed.txt").write_text("Synthetic repair")
+        self.git("add", "src/fixed.txt")
+        self.git("commit", "-qm", "repair")
+        head = closeout.git(self.repo, "rev-parse", "HEAD")
+        view = closeout.call(self.repo, self.env, "view", contract, "--json")
+        self.assertEqual(view["policy"]["check_revision"], old_head)
+        test = next(check for check in view["policy"]["checks"] if check["name"] == "test")
+        self.assertTrue(closeout.admitted_at(test, old_head))
+
+        result = closeout.closeout(self.repo, self.env, contract, None, 0, source_only=True)
+        self.assertEqual(result["status"], "review_pending")
+        self.assertFalse((self.repo / "skipped-check-ran").exists())
+        self.assertEqual(result["outcomes"]["coverage"]["checks_admitted"], ["test", "typecheck"])
+        self.assertEqual(result["outcomes"]["coverage"]["checks_not_admitted"], [])
+        decision = closeout.call(self.repo, self.env, "view", result["reviews"][-1], "--json")
+        self.assertEqual(decision["target"]["revision"], head)
+
+    def test_scope_refusal_does_not_mask_an_executed_check_failure(self):
+        refusal = "verk-check: test is not required: no changed file under src/\n"
+        failure = subprocess.CompletedProcess([], 2, "", refusal + "verk-check: test failed (exit 2) at deadbeef\n")
+        with patch.object(closeout.subprocess, "run", return_value=failure):
+            with self.assertRaisesRegex(ValueError, "test failed"):
+                closeout.call(self.repo, self.env, "check", "test", "--id", "vk-1",
+                              structured=False, allow_scope_skip=True)
 
     def test_scoped_skip_for_an_older_revision_does_not_skip_the_current_check(self):
         check = {"name": "test", "required": False}

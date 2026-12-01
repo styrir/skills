@@ -19,10 +19,15 @@ def git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True, timeout=5).strip()
 
 
-def call(repo, env, *args, timeout=30, structured=True):
+def call(repo, env, *args, timeout=30, structured=True, allow_scope_skip=False):
     command, cwd, scoped = invocation(["--harness", env.get("VERK_CLOSEOUT_HARNESS", "codex"), "--repo", str(repo), *args], env)
     result = subprocess.run(command, cwd=cwd, env=scoped, capture_output=True, text=True, timeout=timeout)
     if result.returncode:
+        # A scope refusal is a single preflight line. An executed check always adds a run result.
+        if allow_scope_skip and args[0] == "check" and result.returncode == 2 and not result.stdout:
+            lines = result.stderr.splitlines()
+            if len(lines) == 1 and lines[0].startswith(f"verk-check: {args[1]} is not required: no changed file under "):
+                return "not_required"
         raise ValueError((result.stderr or result.stdout).strip()[-3000:] or f"Verk exited {result.returncode}")
     if not structured:
         return None
@@ -297,14 +302,9 @@ def admitted_at(check, head):
 
 
 def check_named(view, name, head):
-    policy = view["policy"]
-    if policy.get("check_revision", head) != head:
-        raise ValueError(f"Verk no longer shows check applicability at {head}; inspect the current proof before retrying")
-    check = next((c for c in policy["checks"] if c["name"] == name), None)
+    check = next((c for c in view["policy"]["checks"] if c["name"] == name), None)
     if check is None:
         raise ValueError(f"Check {name} is no longer in the policy; nothing was claimed for it at {head}")
-    if check.get("required") is False:
-        raise ValueError(f"Check {name} no longer applies at {head}; retry closeout with the current scope")
     if "evidence" not in check:  # Fail closed: without this list a zero exit can't be told from admission.
         raise ValueError("The installed Verk shows no per-check evidence; update Verk before closeout")
     return check
@@ -352,8 +352,6 @@ def closeout(repo, env, contract, proof, wait, qualification=None, source_only=F
             stale_scope = policy.get("check_revision", head) != head
             checks = applicable_checks(policy, head)
             proofs = list(dict.fromkeys(p for p in [proof, qualification] if p))
-            if stale_scope and not proofs:
-                raise ValueError(f"Verk shows check applicability for another revision; use --proof with a committed path at {head}")
             if not checks and not proofs:
                 raise ValueError("Review-only code needs --proof pointing to a committed repository file")
             declaration = f"Qualification record: {qualification}" if qualification else "Source-only acceptance explicitly declared"
@@ -362,7 +360,7 @@ def closeout(repo, env, contract, proof, wait, qualification=None, source_only=F
                 checkpoint.extend(["--proof", item])
             # Persist the declaration and evidence before any check can open a review.
             call(repo, env, *checkpoint, *(["--keep"] if checks or stale_scope else []), "--json")
-            if stale_scope:
+            if stale_scope and proofs:
                 # The path proof binds the replacement revision before we select its producers.
                 seen = current(repo, env, contract, attempt)
                 policy = seen["policy"]
@@ -376,11 +374,18 @@ def closeout(repo, env, contract, proof, wait, qualification=None, source_only=F
                 if seen["state"] == "satisfied":
                     admitted = True  # a receipt was admitted meanwhile; observe it instead of running more checks
                     break
-                if admitted_at(check_named(seen, name, head), head):
+                check = check_named(seen, name, head)
+                scope_matches = seen["policy"].get("check_revision", head) == head
+                if scope_matches and check.get("required") is False:
+                    continue
+                if admitted_at(check, head):
                     continue  # Verk already admitted this check for this revision under the current bindings
                 # Producer deadline ends its check process group before this outer timeout.
                 until = str(int((time.time() + 590) * 1000))
-                call(repo, env, "check", name, "--id", contract, "--until", until, timeout=600, structured=False)
+                outcome = call(repo, env, "check", name, "--id", contract, "--until", until,
+                               timeout=600, structured=False, allow_scope_skip=not scope_matches)
+                if outcome == "not_required":
+                    continue  # No current view yet. The producer checked the actual checkout before running anything.
                 ran = check_named(current(repo, env, contract, attempt), name, head)
                 if not admitted_at(ran, head):
                     why = [e.get("reason") or e.get("status") for e in ran["evidence"] if e.get("revision") == head]
@@ -388,15 +393,19 @@ def closeout(repo, env, contract, proof, wait, qualification=None, source_only=F
         if git(repo, "rev-parse", "HEAD") != head or git(repo, "status", "--porcelain"):
             raise ValueError("Ready work changed during closeout; inspect evidence before requesting it again")
         if not current_review and checks and not admitted:
-            names = ", ".join(check["name"] for check in checks)
             # What this note claims must still hold after the last check, for every check.
             seen = current(repo, env, contract, attempt)
             if seen["state"] != "satisfied":
-                stale = [check["name"] for check in checks if not admitted_at(check_named(seen, check["name"], head), head)]
+                policy = seen["policy"]
+                if policy.get("check_revision", head) != head:
+                    raise ValueError(f"No applicable check supplied proof at {head}; use --proof with a committed path")
+                names = [check["name"] for check in applicable_checks(policy, head)]
+                stale = [name for name in names if not admitted_at(check_named(seen, name, head), head)]
                 if stale:
                     raise ValueError(f"Verk no longer shows {', '.join(stale)} admitted at {head}; run closeout again under the current terms")
-            call(repo, env, "checkpoint", attempt, "--keep", "--next",
-                 f"Independent review. {declaration}. Approved checks passed at {head}: {names}", "--json")
+                if names:
+                    call(repo, env, "checkpoint", attempt, "--keep", "--next",
+                         f"Independent review. {declaration}. Approved checks passed at {head}: {', '.join(names)}", "--json")
         call(repo, env, "reconcile", "--id", contract, "--json")
     result = observe(repo, env, contract, head, wait)
     # Observed outside the lock, applied inside it, and only if no closeout that began later has already settled.
