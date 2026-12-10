@@ -1,3 +1,9 @@
+---
+summary: "Qualify Verk work before independent review."
+read_when:
+  - "Preparing source and installed qualification evidence."
+---
+
 # Qualification evidence before review
 
 Use a short committed record when acceptance includes installation, live

@@ -1,3 +1,9 @@
+---
+summary: "Codex closeout and explicit delegated completion."
+read_when:
+  - "Maintaining the Codex review-completion adapter."
+---
+
 # Codex review completion
 
 Codex owns this workflow in `scripts/codex_closeout.py` and

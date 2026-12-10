@@ -46,3 +46,5 @@ Owns task-scoped operating guidance that would make root `AGENTS.md` too large. 
 ## Child DOX Index
 
 None. Files here are task-scoped references, not additional owned subtrees.
+
+Verk maintainers can consult [qualification](verk-qualification.md) and [Codex review completion](verk-codex-review-completion.md) for the corresponding workflows.

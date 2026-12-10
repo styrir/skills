@@ -36,3 +36,5 @@ Owns durable documentation under `docs/`, including implementation plans, review
 | Scope | Child DOX | Covers |
 |---|---|---|
 | `agent-guidance/` | `docs/agent-guidance/AGENTS.md` | Progressive-disclosure workflow, Verk contracts and leases, planning, artifacts, and closeout. |
+
+[Verk skill qualification history](evidence/verk-skill-history/) contains the original validation records.
