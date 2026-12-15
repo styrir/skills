@@ -410,12 +410,12 @@ def closeout(repo, env, contract, proof, wait, qualification=None, source_only=F
     result = observe(repo, env, contract, head, wait)
     # Observed outside the lock, applied inside it, and only if no closeout that began later has already settled.
     common_dir = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    target, current = {}, None
+    target, review_id = {}, None
     if result["status"] == "review_pending" and result.get("reviews"):
         decision = call(repo, env, "view", result["reviews"][-1], "--json")
         target = decision.get("target") or {}
         if review_covers(view, decision, head):
-            current = result["reviews"][-1]
+            review_id = result["reviews"][-1]
     with request_lock(path):
         try:
             previous = read_request(path)
@@ -429,7 +429,7 @@ def closeout(repo, env, contract, proof, wait, qualification=None, source_only=F
             save(path, {"request_id": request_id, "began": began, "store": env.get("VERK_HOME") or str(Path.home() / ".verk"),
                         "harness": env.get("VERK_CLOSEOUT_HARNESS", "codex"), "session": path.stem.removeprefix("claude-code-"),
                         "repo": str(repo), "contract": contract, "project": described.get("project"), "head": head,
-                        "artifact": target.get("artifact"), "common_dir": common_dir, "review": current,
+                        "artifact": target.get("artifact"), "common_dir": common_dir, "review": review_id,
                         "bindings": {"acceptanceVersion": described.get("acceptance_version"),
                                      "subjectsVersion": described.get("subjects_version"),
                                      "policyVersion": (view.get("policy") or {}).get("kind_version")},
