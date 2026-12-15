@@ -247,8 +247,20 @@ def closeout_stop(path, scoped):
                     raise
                 result = {"status": "receipt", "contract": request["contract"], "receipt": receipt["id"], "revision": request["head"]}
             else:
-                shared.call(repo, scoped, "reconcile", "--id", request["contract"], "--json", timeout=5)
                 result = complete(repo, scoped, request)
+                # Only skip reconciliation for the same open decision or a receipt.
+                pending = (request.get("review") in result.get("reviews", [])
+                           and result.get("outcomes", {}).get("outcome") != "stale_target")
+                if result["status"] != "receipt" and not pending:
+                    try:
+                        shared.call(repo, scoped, "reconcile", "--id", request["contract"], "--json", timeout=5)
+                    except subprocess.TimeoutExpired as error:
+                        # The transaction may have committed before the subprocess timed out.
+                        result = complete(repo, scoped, request)
+                        if result["status"] == "needs_action":
+                            result["reconcile_error"] = str(error)
+                    else:
+                        result = complete(repo, scoped, request)
         else:
             result = recover(selected_directory(scoped), scoped, request, path)
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:

@@ -69,6 +69,7 @@ class CloseoutTests(unittest.TestCase):
         self.assertEqual(sorted(record["bindings"]), ["acceptanceVersion", "policyVersion", "subjectsVersion"])
         decision = closeout.call(self.repo, resumed, "view", result["reviews"][0], "--json")
         self.assertEqual(decision["target"]["revision"], self.head)
+        self.assertEqual(record["review"], decision["id"])
         self.env = resumed
         payload = {"hook_event_name": "Stop", "session_id": "resumed-session", "cwd": str(Path(self.tmp.name))}
         self.assertIn("review_pending", closeout.hook(payload, self.env)["systemMessage"])
@@ -740,6 +741,15 @@ with patch.object(closeout,'call',side_effect=lambda *a,**k:os._exit(17)):
                     self.submit_with([row])  # the check runs, and the unchanged view still shows no admission
         self.assertFalse(closeout.admitted_at({"status": "passed"}, self.head))
 
+    def test_old_rejection_does_not_override_latest_approval(self):
+        view = {"state": "landing", "reviews": [
+            {"decision": "vk-d1", "lifecycle": "answered", "verdict": "rejected"},
+            {"decision": "vk-d2", "lifecycle": "answered", "verdict": "approved"}]}
+        with patch.object(closeout, "call", return_value=view):
+            result = closeout.observe(self.repo, self.env, "vk-1", self.head, 0)
+        self.assertEqual(result["outcomes"]["outcome"], "answered_no_receipt")
+        self.assertNotIn("rejected", result["reason"])
+
     def test_a_check_that_exits_zero_without_admission_stops_closeout(self):
         with self.assertRaisesRegex(ValueError, "exited 0 but Verk did not admit it .*dirty"):
             self.submit_with([self.evidence(status="rejected", reason="dirty")])
@@ -784,6 +794,7 @@ with patch.object(closeout,'call',side_effect=lambda *a,**k:os._exit(17)):
             ("check_rejected", None, None, [{"name": "unit", "evidence": [self.evidence(status="rejected", reason="failed")]}]),
             ("approved_awaiting_answer", {}, {"proposed": "approve", "decider": approve}, [{"name": "unit", "evidence": [current]}]),
             ("answered_no_receipt", answered("approved"), {"proposed": "approve", "decider": approve}, [{"name": "unit", "evidence": [current]}]),
+            ("stale_target", answered("rejected"), {"proposed": "reject", "revision": "0" * 40}, []),
             ("stale_target", {}, {"proposed": "approve", "decider": approve, "revision": "0" * 40}, []),
             ("review_pending", {}, None, [{"name": "unit", "evidence": [current]}]),
         ]
@@ -913,6 +924,8 @@ with patch.object(closeout,'call',side_effect=lambda *a,**k:os._exit(17)):
     def test_receipt_must_cover_head_and_rejections_are_visible(self):
         for view, reason in [
             ({"state": "satisfied", "receipts": [{"id": "vk-r1", "revision": "old"}]}, "HEAD"),
+            ({"state": "satisfied", "proof": {"status": "valid", "receipt": "vk-r2"},
+              "receipts": [{"id": "vk-r1", "revision": self.head}, {"id": "vk-r2", "revision": "other"}]}, "HEAD"),
             ({"state": "available", "reviews": [{"lifecycle": "answered", "verdict": "rejected"}]}, "rejected")]:
             with patch.object(closeout, "call", return_value=view):
                 result = closeout.observe(self.repo, self.env, "vk-1", self.head, 0)

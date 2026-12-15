@@ -559,6 +559,42 @@ class BlockedStopLimitTest(unittest.TestCase):
         return patch.object(closeout, 'git', side_effect=lambda repo, *args: '' if args[0] == 'status' else ('head' if args[-1] == 'HEAD' else 'git')), \
             patch.object(closeout, 'call', return_value={}), patch.object(codex_closeout, 'complete', return_value=result)
 
+    def test_stop_skips_network_for_pending_review_and_current_receipt(self):
+        git, _, _ = self.pending(None)
+        closeout.save(self.path, dict(self.request, review='vk-d1'))
+        view = {'state': 'active', 'reviews': [{'decision': 'vk-d1', 'lifecycle': 'open'}]}
+        def read(repo, env, verb, *args, **kwargs):
+            self.assertEqual(verb, 'view')
+            return view
+        with git, patch.object(closeout, 'call', side_effect=read):
+            self.assertIn('review_pending', codex_closeout.closeout_stop(self.path, self.env)['reason'])
+            self.assertTrue(self.path.exists())
+            view.update(state='satisfied', receipts=[{'id': 'vk-r1', 'revision': 'head'}])
+            self.assertIn('vk-r1', codex_closeout.closeout_stop(self.path, self.env)['systemMessage'])
+            self.assertFalse(self.path.exists())
+
+    def test_stop_recovers_answer_without_receipt_even_if_reconcile_times_out_after_commit(self):
+        git, _, _ = self.pending(None)
+        view = {'state': 'landing', 'reviews': [{'decision': 'vk-d1', 'lifecycle': 'answered', 'verdict': 'approved'}]}
+        def settle(repo, env, verb, *args, **kwargs):
+            if verb == 'reconcile':
+                self.assertEqual(args, ('--id', 'vk-1', '--json'))
+                view.update(state='satisfied', receipts=[{'id': 'vk-r1', 'revision': 'head'}])
+                raise subprocess.TimeoutExpired(verb, 5)
+            return view
+        with git, patch.object(closeout, 'call', side_effect=settle):
+            self.assertIn('vk-r1', codex_closeout.closeout_stop(self.path, self.env)['systemMessage'])
+            self.assertFalse(self.path.exists())
+
+    def test_replaced_decision_still_requires_reconciliation(self):
+        git, _, _ = self.pending(None)
+        closeout.save(self.path, dict(self.request, review='vk-d1'))
+        view = {'state': 'active', 'reviews': [{'decision': 'vk-d2', 'lifecycle': 'open'}]}
+        with git, patch.object(closeout, 'call', return_value=view) as calls:
+            codex_closeout.closeout_stop(self.path, self.env)
+        self.assertEqual([c.args[2] for c in calls.call_args_list], ['view', 'reconcile', 'view'])
+        self.assertTrue(self.path.exists())
+
     def test_review_pending_is_limited(self):
         git, call, complete = self.pending({'status': 'review_pending', 'contract': 'vk-1', 'reviews': ['vk-d1']})
         with git, call, complete:

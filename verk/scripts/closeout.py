@@ -212,7 +212,7 @@ def outcomes(env, view, head, receipt=None):
     other_target = bool(reviewed and reviewed != head)
     if receipt:
         outcome = "receipt"
-    elif other_target and answer in ("open", "approved"):
+    elif other_target and answer in ("open", "approved", "rejected"):
         outcome = "stale_target"
     elif disagreement:
         outcome = disagreement
@@ -259,20 +259,20 @@ def observe(repo, env, contract, head, wait, call_timeout=10):
     while True:
         view = call(repo, env, "view", contract, "--json", timeout=call_timeout)
         if view["state"] == "satisfied":
-            receipt = next((r for r in reversed(view["receipts"]) if r["revision"] == head), None)
-            if receipt:
+            proof = view.get("proof")
+            receipt = (next((r for r in view["receipts"] if proof.get("status") == "valid" and r["id"] == proof.get("receipt")), None)
+                       if proof is not None else next(reversed(view["receipts"]), None))
+            if receipt and receipt.get("revision") == head:
                 return {"status": "receipt", "contract": contract, "receipt": receipt["id"], "revision": head,
                         "outcomes": outcomes(env, view, head, receipt["id"])}
             return {"status": "needs_action", "contract": contract, "reason": "Receipt does not cover current HEAD",
                     "outcomes": outcomes(env, view, head)}
         reviews = view.get("reviews", [])
         pending = [r["decision"] for r in reviews if r["lifecycle"] == "open"]
-        if not pending and any(r["verdict"] == "rejected" and r["lifecycle"] == "answered" for r in reviews):
-            return {"status": "needs_action", "contract": contract, "reason": "Independent review rejected the work; inspect the review report",
-                    "outcomes": outcomes(env, view, head)}
         if not pending:
-            return {"status": "needs_action", "contract": contract, "reason": "No receipt or open review; inspect Verk view", "state": view["state"],
-                    "outcomes": outcomes(env, view, head)}
+            facts = outcomes(env, view, head)
+            return {"status": "needs_action", "contract": contract, "reason": facts["next_action"],
+                    "state": view["state"], "outcomes": facts}
         if time.monotonic() >= deadline:
             return {"status": "review_pending", "contract": contract, "reviews": pending, "outcomes": outcomes(env, view, head)}
         time.sleep(min(2, max(0, deadline - time.monotonic())))
@@ -410,9 +410,12 @@ def closeout(repo, env, contract, proof, wait, qualification=None, source_only=F
     result = observe(repo, env, contract, head, wait)
     # Observed outside the lock, applied inside it, and only if no closeout that began later has already settled.
     common_dir = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    target = {}
+    target, current = {}, None
     if result["status"] == "review_pending" and result.get("reviews"):
-        target = call(repo, env, "view", result["reviews"][-1], "--json").get("target") or {}
+        decision = call(repo, env, "view", result["reviews"][-1], "--json")
+        target = decision.get("target") or {}
+        if review_covers(view, decision, head):
+            current = result["reviews"][-1]
     with request_lock(path):
         try:
             previous = read_request(path)
@@ -426,7 +429,7 @@ def closeout(repo, env, contract, proof, wait, qualification=None, source_only=F
             save(path, {"request_id": request_id, "began": began, "store": env.get("VERK_HOME") or str(Path.home() / ".verk"),
                         "harness": env.get("VERK_CLOSEOUT_HARNESS", "codex"), "session": path.stem.removeprefix("claude-code-"),
                         "repo": str(repo), "contract": contract, "project": described.get("project"), "head": head,
-                        "artifact": target.get("artifact"), "common_dir": common_dir,
+                        "artifact": target.get("artifact"), "common_dir": common_dir, "review": current,
                         "bindings": {"acceptanceVersion": described.get("acceptance_version"),
                                      "subjectsVersion": described.get("subjects_version"),
                                      "policyVersion": (view.get("policy") or {}).get("kind_version")},
